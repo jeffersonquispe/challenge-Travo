@@ -2,6 +2,10 @@
 
 A production-ready system that automates software factory workflows using AI agents. The pipeline coordinates autonomous code generation, review, validation, and delivery with built-in auto-correction loops and comprehensive observability.
 
+Based on: https://prod.d13rzhkk8cj2z0.amplifyapp.com/
+
+### AI-Driven Development Lifecycle (AI-DLC) Method Definition
+
 ## Architecture Overview
 
 ```
@@ -60,167 +64,7 @@ Each node is a standalone Python script that processes one stage of the pipeline
 - **models.py**: Pydantic models for all node contracts and pipeline state
 - **llm_client.py**: LLM abstraction layer (mock, Anthropic, OpenAI) with fallback to deterministic responses
 
-## Design Decisions
 
-### 1. Why Independent CLIs Instead of Classes/Functions?
-
-**Answer:** Independent CLIs provide:
-
-- **Process isolation**: Each node fails independently; a crash doesn't cascade
-- **Unix composition**: Pipeable with other tools, testable in isolation
-- **Language agility**: Mix Python, Node.js, etc. without runtime coupling
-- **Concurrency safety**: No shared memory; natural subprocess sandboxing
-- **Deployment flexibility**: Deploy nodes as microservices later if needed
-
-**Alternative considered:** In-process classes would reduce latency but sacrifice isolation and testability. For a factory automation system prioritizing reliability, subprocess overhead is acceptable.
-
----
-
-### 2. How State is Managed Between Nodes & Alternatives
-
-**Answer:** State flows through JSON stdin/stdout contracts:
-
-- Each node reads its input from stdin, writes output to stdout
-- Orchestrator passes outputs as inputs to next nodes
-- Pipeline state (full history, attempts, approvals) stored in `PipelineStore` (async-safe dict with locks)
-- No shared memory between node processes
-
-**Alternatives considered:**
-
-1. **Redis**: Overkill for single-instance orchestrator; adds network latency and operational burden
-2. **SQLite**: Good for persistence/audit, but JSON contracts already provide transparency
-3. **Message broker (RabbitMQ)**: Reserved for scale-out (500+ concurrent pipelines); in-memory store sufficient for 5-20 concurrent
-
-**Chosen:** In-memory `PipelineStore` with `asyncio.Lock` for single-instance deployments. Easy to migrate to persistent store later if needed.
-
----
-
-### 3. Semaphore Placement & Rationale
-
-**Answer:** Semaphore placed in `worker.run_node()` before subprocess execution:
-
-```python
-llm_nodes = ["planner", "codegen", "reviewer"]
-if node_name in llm_nodes:
-    await self.llm_semaphore.acquire()
-```
-
-**Why there specifically:**
-
-- **Centralized rate limiting**: Orchestrator is the single point that knows about ALL active nodes
-- **Per-LLM-call granularity**: Semaphore acquired per node invocation, not per pipeline, so multiple pipelines are rate-limited together
-- **Late acquisition**: Acquired right before subprocess, not at queue dequeue; prevents holding slot for validator/delivery overhead
-- **Fairness**: Async semaphore ensures fair distribution across concurrent pipelines
-
-**Why NOT elsewhere:**
-
-- At pipeline level: Would block entire pipelines waiting for LLM, wasting compute on review/validation
-- Per-project: Unfair if one project has long-running validation
-- At endpoint: Wouldn't apply to background worker tasks
-
----
-
-### 4. If Loop Fails 3x with Same Error Type, What Would You Add?
-
-**Answer:** A three-layer enhancement:
-
-```python
-class ErrorClassifier:
-    def classify(error: str) -> str:
-        # syntax_error, semantic_error, style_violation, timeout
-        ...
-
-class ContextualRegenerator:
-    def handle(error_type: str) -> str:
-        if error_type == "syntax_error":
-            return "context: focus on basic correctness"
-        if error_type == "semantic_error":
-            return "context: add docstrings, explain intent"
-        ...
-
-class EscalationHandler:
-    async def escalate(pipeline_id, error_history, attempts):
-        # POST to /webhooks/escalation
-        # Include full attempt history for human review
-        ...
-```
-
-**Implementation:**
-
-1. **Error classification**: Parse error messages to categorize (syntax, API misuse, style)
-2. **Adaptive prompting**: Different prompts for different error types (syntax errors → simplify prompt, semantic errors → add examples)
-3. **Human escalation**: After 3 identical errors, webhook to human team with full context instead of retrying infinitely
-4. **Attempt 4+**: If escalation succeeds, resume auto-correction; if not, mark as FAILED_AWAITING_REVIEW
-
-**Why this approach:**
-
-- Prevents loop thrashing on unfixable errors (e.g., impossible requirement)
-- Provides human team with complete audit trail
-- Distinguishes between "agent learning" (attempts 1-3) and "human review" (attempt 4+)
-
----
-
-### 5. Scaling to 500 Concurrent Pipelines
-
-**Answer:** Move from orchestrator-scale to cluster-scale:
-
-**Current (single orchestrator, 5 concurrent):**
-```
-→ In-memory queue
-→ asyncio workers (5)
-→ LLM semaphore (10)
-→ Local filesystem artifacts
-```
-
-**Scaled (500 concurrent):**
-
-1. **Message broker**: Replace `asyncio.Queue` with Redis/RabbitMQ
-   - Distribute work across multiple orchestrator instances
-   - Persistent queue survives restarts
-   - Better scaling semantics (FIFO, dead-letter queues)
-
-2. **Distributed worker pool**: Replace in-process `Worker` with separate services
-   - Each worker instance runs on different hardware
-   - Load-balanced across cluster
-   - Fault isolation: one worker crash doesn't affect others
-
-3. **Persistent pipeline state**: Move `PipelineStore` to PostgreSQL
-   - Supports concurrent reads/writes from multiple orchestrators
-   - Full audit trail
-   - Distributed locking via DB transactions
-
-4. **Nodes as services**: Convert CLI nodes to HTTP microservices
-   - Horizontal scaling per node type
-   - Resource isolation (GPU nodes for ML-heavy reviews)
-   - Service discovery via Kubernetes/Consul
-
-5. **Distributed LLM semaphore**: Replace per-process semaphore with Redis-based semaphore
-   - Single global rate limit across all cluster workers
-   - Fair queuing
-
-6. **Artifact storage**: Replace local filesystem with S3/GCS
-   - Distributed access
-   - Backup/replication built-in
-
-**Minimal cluster setup:**
-
-```yaml
-services:
-  orchestrator:
-    replicas: 3  # Load-balanced API endpoints
-    config:
-      MAX_CONCURRENT_PIPELINES: 100  # Per instance
-  workers:
-    replicas: 5  # Process 500/5 = 100 each
-  redis:
-    replicas: 3  # HA mode
-  postgres:
-    replicas: 3  # Primary + 2 read replicas
-```
-
-**Estimated cost:** ~2-3x more than single-instance (added services, DB), but linear scaling to 10,000+ pipelines.
-
----
 
 ## Configuration
 
@@ -438,12 +282,5 @@ Total: ~1,700 LOC
 
 ---
 
-## Future Improvements
 
-1. **Persistent pipeline state**: PostgreSQL for audit trail and recovery
-2. **Distributed execution**: Kubernetes workers, Redis queue, horizontal scaling
-3. **Advanced observability**: Prometheus metrics, Jaeger tracing, custom dashboards
-4. **Human-in-the-loop**: Webhook escalation for unresolvable errors (4+ attempts)
-5. **Adaptive prompting**: Error-type-specific LLM instructions
-6. **Cost optimization**: Cached plans, context reuse, fallback to cheaper models
 
