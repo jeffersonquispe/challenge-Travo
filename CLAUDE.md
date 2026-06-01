@@ -161,7 +161,7 @@ When queue size exceeds `QUEUE_BACKPRESSURE_THRESHOLD`:
 
 ## Debugging
 
-- **Check logs**: Look at stderr from `uvicorn` process for worker/node logs
+- **Check logs**: Look at stderr from `uvicornV` process for worker/node logs
 - **Inspect pipeline state**: GET `/pipelines/{id}` shows full history and attempt logs
 - **Test node in isolation**: `echo '...' | python nodes/X.py 2>stderr.log` to debug individual node
 - **Enable mock mode**: Set `LLM_MOCK=true` to bypass API calls and test architecture
@@ -179,19 +179,3 @@ When queue size exceeds `QUEUE_BACKPRESSURE_THRESHOLD`:
 | `main.py` | Add endpoints, change API contract | Add webhook escalation endpoint |
 | `models.py` | Update node I/O contracts | Add new field to planner output |
 
-## Production Readiness
-
-**Current limitations (acceptable for evaluation):**
-- In-memory state (no persistence)
-- Single orchestrator instance (no HA)
-- Local filesystem artifacts (no S3)
-- LLM calls in mock mode only
-
-**For production, add:**
-1. PostgreSQL for pipeline state (with migrations)
-2. Redis for distributed queue + semaphore
-3. Multiple orchestrator instances (load-balanced)
-4. S3/GCS for artifact storage
-5. Kubernetes deployment manifests
-6. Prometheus metrics + Jaeger tracing
-7. Human escalation webhooks (4+ attempt failures)
